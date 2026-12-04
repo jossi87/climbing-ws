@@ -100,14 +100,14 @@ public class GradeSystemRepository {
 	public List<GradeSystem> getGradeSystems(int idLanguage) {
 		Map<Integer, List<Grade>> gradesBySystem = new HashMap<>();
 		jdbcClient.sql("""
-				SELECT g.grade_system_id, g.id, g.grade, g.label_major, g.label_compact, g.weight, c.hex_code color
+				SELECT g.grade_system_id, g.id, g.grade, g.label_major, g.label_compact, g.weight, g.is_intermediate intermediate, c.hex_code color
 				FROM grade g
 				JOIN grade_color c ON g.grade_color_id=c.id
 				ORDER BY g.grade_system_id, g.weight
 				""")
 				.query(rs -> {
 					gradesBySystem.computeIfAbsent(rs.getInt("grade_system_id"), _ -> new ArrayList<>())
-							.add(new Grade(rs.getInt("id"), rs.getString("grade"), rs.getString("label_major"), rs.getString("label_compact"), rs.getInt("weight"), rs.getString("color")));
+							.add(new Grade(rs.getInt("id"), rs.getString("grade"), rs.getString("label_major"), rs.getString("label_compact"), rs.getInt("weight"), rs.getString("color"), rs.getBoolean("intermediate")));
 				});
 
 		Map<Integer, GradeSystem> systems = new LinkedHashMap<>();
@@ -139,13 +139,13 @@ public class GradeSystemRepository {
 	@Transactional(readOnly = true)
 	public List<Grade> getGrades(int gradeSystemId) {
 		return jdbcClient.sql("""
-				SELECT g.id, g.grade, g.label_major, g.label_compact, g.weight, c.hex_code color
+				SELECT g.id, g.grade, g.label_major, g.label_compact, g.weight, g.is_intermediate intermediate, c.hex_code color
 				FROM grade g
 				JOIN grade_color c ON g.grade_color_id=c.id
 				WHERE g.grade_system_id=? ORDER BY g.weight
 				""")
 				.param(gradeSystemId)
-				.query((rs, _) -> new Grade(rs.getInt("id"), rs.getString("grade"), rs.getString("label_major"), rs.getString("label_compact"), rs.getInt("weight"), rs.getString("color")))
+				.query((rs, _) -> new Grade(rs.getInt("id"), rs.getString("grade"), rs.getString("label_major"), rs.getString("label_compact"), rs.getInt("weight"), rs.getString("color"), rs.getBoolean("intermediate")))
 				.list();
 	}
 

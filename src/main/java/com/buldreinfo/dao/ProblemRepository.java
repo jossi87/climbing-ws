@@ -24,6 +24,7 @@ import org.springframework.transaction.annotation.Transactional;
 import com.buldreinfo.beans.Setup;
 import com.buldreinfo.exception.ForbiddenException;
 import com.buldreinfo.exception.UnauthorizedException;
+import com.buldreinfo.helpers.ConsensusGrade;
 import com.buldreinfo.helpers.GradeConverter;
 import com.buldreinfo.helpers.HitsFormatter;
 import com.buldreinfo.model.Comment;
@@ -404,35 +405,40 @@ public class ProblemRepository {
 	@Transactional
 	public void updateProblemConsensusGrade(int problemId) {
 		var gradeSystemId = gradeSystemRepo.getProblemGradeSystem(problemId).orElse(0);
-		jdbcClient.sql("""
-				UPDATE problem p
-				LEFT JOIN (
-				    SELECT ROUND(AVG(w)) as avg_weight
-				    FROM (
-				        SELECT gt.weight as w
-				        FROM tick t
-				        JOIN grade gt ON t.grade_id = gt.id
-				        WHERE t.problem_id = ? AND gt.grade != 'n/a' AND gt.grade_system_id = ?
-				        UNION ALL
-				        SELECT g.weight as w
-				        FROM problem p_inner
-				        JOIN grade g ON p_inner.grade_id = g.id
-				        WHERE p_inner.id = ? AND g.grade != 'n/a' AND g.grade_system_id = ?
-				        AND NOT EXISTS (
-				            SELECT 1 FROM tick t_check
-				            JOIN fa f_check ON t_check.user_id = f_check.user_id
-				            WHERE t_check.problem_id = p_inner.id
-				              AND f_check.problem_id = p_inner.id
-				              AND t_check.grade_id = p_inner.grade_id
-				        )
-				    ) votes
-				) calc ON 1=1
-				LEFT JOIN grade g_final ON g_final.grade_system_id = ? AND g_final.weight = calc.avg_weight
-				SET p.consensus_grade_id = COALESCE(g_final.id, p.grade_id)
-				WHERE p.id = ?
+		var faGradeId = jdbcClient.sql("SELECT grade_id FROM problem WHERE id = ?")
+				.param(problemId)
+				.query(Integer.class)
+				.optional()
+				.orElse(0);
+		var averageWeight = jdbcClient.sql("""
+				SELECT AVG(w)
+				FROM (
+				    SELECT gt.weight AS w
+				    FROM tick t
+				    JOIN grade gt ON t.grade_id = gt.id
+				    WHERE t.problem_id = ? AND gt.grade != 'n/a' AND gt.grade_system_id = ?
+				    UNION ALL
+				    SELECT g.weight AS w
+				    FROM problem p_inner
+				    JOIN grade g ON p_inner.grade_id = g.id
+				    WHERE p_inner.id = ? AND g.grade != 'n/a' AND g.grade_system_id = ?
+				    AND NOT EXISTS (
+				        SELECT 1 FROM tick t_check
+				        JOIN fa f_check ON t_check.user_id = f_check.user_id
+				        WHERE t_check.problem_id = p_inner.id
+				          AND f_check.problem_id = p_inner.id
+				          AND t_check.grade_id = p_inner.grade_id
+				    )
+				) votes
 				""")
-		.params(problemId, gradeSystemId, problemId, gradeSystemId, gradeSystemId, problemId)
-		.update();
+				.params(problemId, gradeSystemId, problemId, gradeSystemId)
+				.query(Double.class)
+				.optional()
+				.orElse(null);
+		int consensusGradeId = ConsensusGrade.resolve(gradeSystemRepo.getGrades(gradeSystemId), averageWeight, faGradeId);
+		jdbcClient.sql("UPDATE problem SET consensus_grade_id = ? WHERE id = ?")
+				.params(consensusGradeId, problemId)
+				.update();
 	}
 
 	@Transactional

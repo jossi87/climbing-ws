@@ -12,7 +12,7 @@ import com.buldreinfo.model.Grade;
 
 public class GradeConverterTest {
 	private static Grade grade(int id, String label, int weight) {
-		return new Grade(id, label, label, label, weight, "#CCCCCC");
+		return new Grade(id, label, label, label, weight, "#CCCCCC", false);
 	}
 
 	/** The system the assertions below use: labels that carry an alias in brackets, and one plain label. */
