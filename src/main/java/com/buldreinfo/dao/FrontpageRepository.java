@@ -12,6 +12,7 @@ import com.buldreinfo.helpers.GradeConverter;
 import com.buldreinfo.model.Frontpage.FrontpageFirstAscent;
 import com.buldreinfo.model.Frontpage.FrontpageLastComment;
 import com.buldreinfo.model.Frontpage.FrontpageNewestMedia;
+import com.buldreinfo.model.Frontpage.FrontpagePinnedArea;
 import com.buldreinfo.model.Frontpage.FrontpageRandomMedia;
 import com.buldreinfo.model.Frontpage.FrontpageRecentAscent;
 import com.buldreinfo.model.Frontpage.FrontpageStats;
@@ -412,6 +413,36 @@ public class FrontpageRepository {
 							tagged
 							);
 				})
+				.list();
+	}
+
+	@Transactional(readOnly = true)
+	public List<FrontpagePinnedArea> getFrontpagePinnedAreas(Optional<Integer> authUserId, Setup setup) {
+		return jdbcClient.sql("""
+				WITH req AS (
+				    SELECT ? AS auth_user_id, ? AS region_id
+				)
+				SELECT a.id AS area_id, a.name AS area_name, r.name AS region_name
+				FROM area a
+				JOIN region r ON a.region_id = r.id
+				LEFT JOIN user_region ur ON a.region_id = ur.region_id AND ur.user_id = (SELECT auth_user_id FROM req)
+				WHERE a.region_id IN (
+				    SELECT r2.id FROM region r2
+				    JOIN region_type rt ON r2.id = rt.region_id
+				    WHERE rt.type_id IN (SELECT type_id FROM region_type WHERE region_id = (SELECT region_id FROM req))
+				)
+				AND (a.region_id = (SELECT region_id FROM req) OR ur.user_id IS NOT NULL)
+				AND a.trash IS NULL
+				AND ((a.locked_admin=0 AND a.locked_superadmin=0) OR (ur.superadmin_read=1) OR (ur.admin_read=1 AND a.locked_superadmin=0))
+				AND a.pinned = 1
+				ORDER BY r.name, a.name
+				""")
+				.params(authUserId.orElse(0), setup.idRegion())
+				.query((rs, _) -> new FrontpagePinnedArea(
+						rs.getInt("area_id"),
+						rs.getString("area_name"),
+						rs.getString("region_name")
+						))
 				.list();
 	}
 

@@ -30,14 +30,16 @@ public class FrontpageService {
 
 	private Frontpage getFrontpage(Optional<Integer> userId, Setup setup) {
 		var statsFuture = CompletableFuture.supplyAsync(() -> frontpageRepo.getFrontpageStats(userId, setup));
+		var pinnedAreasFuture = CompletableFuture.supplyAsync(() -> frontpageRepo.getFrontpagePinnedAreas(userId, setup));
 		var randomMediaFuture = CompletableFuture.supplyAsync(() -> frontpageRepo.getFrontpageRandomMedia(setup));
 		var firstAscentsFuture = CompletableFuture.supplyAsync(() -> frontpageRepo.getFrontpageFirstAscents(userId, setup));
 		var newestCommentsFuture = CompletableFuture.supplyAsync(() -> frontpageRepo.getFrontpageNewestAscents(userId, setup));
 		var newestMediaFuture = CompletableFuture.supplyAsync(() -> frontpageRepo.getFrontpageNewestMedia(userId, setup));
 		var lastCommentsFuture = CompletableFuture.supplyAsync(() -> frontpageRepo.getFrontpageLastComments(userId, setup));
-		CompletableFuture.allOf(statsFuture, randomMediaFuture, firstAscentsFuture, newestCommentsFuture, newestMediaFuture, lastCommentsFuture).join();
+		CompletableFuture.allOf(statsFuture, pinnedAreasFuture, randomMediaFuture, firstAscentsFuture, newestCommentsFuture, newestMediaFuture, lastCommentsFuture).join();
 		return new Frontpage(
 				statsFuture.join(),
+				pinnedAreasFuture.join(),
 				randomMediaFuture.join(),
 				firstAscentsFuture.join(),
 				newestCommentsFuture.join(),

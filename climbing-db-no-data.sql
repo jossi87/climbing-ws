@@ -73,6 +73,7 @@ CREATE TABLE `area` (
   `last_updated` timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP,
   `hits` int DEFAULT '0',
   `for_developers` tinyint NOT NULL DEFAULT '0',
+  `pinned` tinyint NOT NULL DEFAULT '0',
   PRIMARY KEY (`id`),
   KEY `area_region_id_idx` (`region_id`),
   KEY `area_coordinates_id_idx` (`coordinates_id`),
@@ -1239,4 +1240,4 @@ CREATE TABLE `user_region` (
 /*!40101 SET COLLATION_CONNECTION=@OLD_COLLATION_CONNECTION */;
 /*!40111 SET SQL_NOTES=@OLD_SQL_NOTES */;
 
--- Dump completed on 2026-12-04 10:30:56
+-- Dump completed on 2026-12-07  8:18:57
