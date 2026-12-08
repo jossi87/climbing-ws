@@ -76,4 +76,5 @@ jobs:
             docker rmi ${{ secrets.DOCKERHUB_USERNAME }}/climbing-ws:latest || true
             docker compose pull climbing-ws
             docker compose up -d climbing-ws
+            docker exec varden-proxy nginx -s reload
             docker image prune -f
