@@ -16,6 +16,11 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.function.Supplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
@@ -172,6 +177,8 @@ public class PdfGenerator implements AutoCloseable {
 	private static final Font FONT_REG_LINK = new Font(BASE_REGULAR, 9, Font.NORMAL, Color.BLUE);
 	private static final Font FONT_SMALL = new Font(BASE_ITALIC, 5, Font.ITALIC);
 	private final static int IMAGE_STAR_SIZE = 7;
+	/** Upper bound for waiting on a media download/topo render: one stalled object must not park the pdf. */
+	private static final long FANOUT_TIMEOUT_SECONDS = 60;
 
 	/** Reads the font from the classpath, so the resource also resolves from inside the executable jar. */
 	private static BaseFont loadBaseFont(String resource) {
@@ -196,6 +203,9 @@ public class PdfGenerator implements AutoCloseable {
 	private final PdfText text;
 
 	private final PdfWriter writer;
+	// One executor per generated pdf: the media downloads and topo renders block on storage/IO, so they must not
+	// run on ForkJoinPool.commonPool(), whose few workers are shared with the rest of the app.
+	private final ExecutorService fanout = Executors.newVirtualThreadPerTaskExecutor();
 
 	public PdfGenerator(StorageManager storage, LeafletPrintService leafletPrintService, PdfText text, OutputStream output) {
 		this.storage = storage;
@@ -224,6 +234,8 @@ public class PdfGenerator implements AutoCloseable {
 
 	@Override
 	public void close() {
+		// Nothing is left running on the happy path; on a timeout this abandons the stuck downloads/topo renders.
+		fanout.shutdownNow();
 		document.close();
 	}
 
@@ -417,7 +429,7 @@ public class PdfGenerator implements AutoCloseable {
 
 						if (!pitchSvgs.isEmpty()) {
 							String cacheKey = section.nr() + "_" + m.identity().id();
-							preFlightFutures.add(CompletableFuture.supplyAsync(() -> {
+							preFlightFutures.add(async(() -> {
 								PdfMediaScaler.MediaRegion reg = null;
 								try {
 									reg = PdfMediaScaler.calculateMediaRegion(pitchSvgs.get(0).path(), m.width(), m.height());
@@ -436,8 +448,13 @@ public class PdfGenerator implements AutoCloseable {
 					}
 				}
 				try {
-					CompletableFuture.allOf(preFlightFutures.toArray(new CompletableFuture<?>[0])).get();
+					CompletableFuture.allOf(preFlightFutures.toArray(new CompletableFuture<?>[0])).get(FANOUT_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+				} catch (InterruptedException e) {
+					Thread.currentThread().interrupt();
+					preFlightFutures.forEach(f -> f.cancel(true));
+					logger.error("Interrupted during multi-pitch parallel execution pre-flight", e);
 				} catch (Exception e) {
+					preFlightFutures.forEach(f -> f.cancel(true));
 					logger.error("Error during multi-pitch parallel execution pre-flight", e);
 				}
 
@@ -564,7 +581,7 @@ public class PdfGenerator implements AutoCloseable {
 		return cell;
 	}
 
-	private PdfPTable createPitchGrid(Problem problem, ProblemSection section) throws InterruptedException, ExecutionException {
+	private PdfPTable createPitchGrid(Problem problem, ProblemSection section) {
 		int cols = 3;
 		PdfPTable mainTable = new PdfPTable(cols);
 		mainTable.setWidthPercentage(100);
@@ -583,7 +600,10 @@ public class PdfGenerator implements AutoCloseable {
 		for (Media m : problem.media()) {
 			if (m.svgs() == null) continue;
 			String cacheKey = section.nr() + "_" + m.identity().id();
-			byte[] data = preRenderedPitchAssets.get(cacheKey);
+			byte[] data;
+			synchronized (preRenderedPitchAssets) {
+				data = preRenderedPitchAssets.get(cacheKey);
+			}
 
 			if (data != null) {
 				int targetCol = imageIndex % cols;
@@ -603,11 +623,11 @@ public class PdfGenerator implements AutoCloseable {
 					boolean hasOverlays = (m.mediaSvgs() != null && !m.mediaSvgs().isEmpty()) || (m.svgs() != null && !m.svgs().isEmpty());
 
 					if (hasOverlays) {
-						sectionFutures.add(CompletableFuture.supplyAsync(() -> 
+						sectionFutures.add(async(() -> 
 						safeGenerateTopo(m.identity().id(), m.width(), m.height(), m.mediaSvgs(), m.svgs(), null, 600, 0, 0)
 								));
 					} else {
-						sectionFutures.add(CompletableFuture.supplyAsync(() -> {
+						sectionFutures.add(async(() -> {
 							try {
 								String s3Key = S3KeyGenerator.getWebJpg(m.identity().id());
 								return storage.downloadBytes(s3Key);
@@ -620,8 +640,9 @@ public class PdfGenerator implements AutoCloseable {
 					mediaIdProcessed.add(m.identity().id());
 				}
 			}
+			long deadlineNanos = System.nanoTime() + TimeUnit.SECONDS.toNanos(FANOUT_TIMEOUT_SECONDS);
 			for (int i = 0; i < sectionFutures.size(); i++) {
-				byte[] data = sectionFutures.get(i).get();
+				byte[] data = awaitBytes(sectionFutures.get(i), deadlineNanos, "media " + toProcess.get(i).identity().id());
 				if (data != null) {
 					int targetCol = imageIndex % cols;
 					addImageCell(columnTables.get(targetCol), data, toProcess.get(i).description());
@@ -699,6 +720,32 @@ public class PdfGenerator implements AutoCloseable {
 			i++;
 		}
 		return template;
+	}
+
+	private <T> CompletableFuture<T> async(Supplier<T> supplier) {
+		return CompletableFuture.supplyAsync(supplier, fanout);
+	}
+
+	/**
+	 * Waits for a fan-out task with a shared deadline, so a stuck object download or topo render skips that one
+	 * image instead of parking the streaming thread. Callers treat null as "skip this image".
+	 */
+	private static byte[] awaitBytes(CompletableFuture<byte[]> future, long deadlineNanos, String what) {
+		try {
+			return future.get(Math.max(0L, deadlineNanos - System.nanoTime()), TimeUnit.NANOSECONDS);
+		} catch (TimeoutException _) {
+			future.cancel(true);
+			logger.warn("Timed out after {}s waiting for {}", FANOUT_TIMEOUT_SECONDS, what);
+			return null;
+		} catch (InterruptedException _) {
+			Thread.currentThread().interrupt();
+			future.cancel(true);
+			logger.warn("Interrupted while waiting for {}", what);
+			return null;
+		} catch (ExecutionException e) {
+			logger.warn("Fan-out task failed for {}", what, e.getCause() != null ? e.getCause() : e);
+			return null;
+		}
 	}
 
 	private byte[] safeGenerateTopo(int mediaId, int width, int height, List<MediaSvgElement> mediaSvgs, List<Svg> svgs, PdfMediaScaler.MediaRegion region, int targetWidth, int highlightProbId, int highlightPitch) {
@@ -899,7 +946,7 @@ public class PdfGenerator implements AutoCloseable {
 		}
 	}
 
-	private void writeMediaGrid(List<Media> media, int probId, int cols, int targetWidth) throws InterruptedException, ExecutionException, BadElementException, IOException {
+	private void writeMediaGrid(List<Media> media, int probId, int cols, int targetWidth) throws BadElementException, IOException {
 		if (media == null || media.isEmpty()) {
 			return;
 		}
@@ -923,10 +970,10 @@ public class PdfGenerator implements AutoCloseable {
 			List<Svg> svgs = m.svgs() != null ? m.svgs().stream().filter(s -> probId <= 0 || s.problemId() == probId).toList() : null;
 			boolean hasOverlays = (svgs != null && !svgs.isEmpty()) || (m.mediaSvgs() != null && !m.mediaSvgs().isEmpty());
 			if (hasOverlays) {
-				futures.add(CompletableFuture.supplyAsync(() -> safeGenerateTopo(m.identity().id(), m.width(), m.height(), m.mediaSvgs(), svgs, null, targetWidth, probId, 0)));
+				futures.add(async(() -> safeGenerateTopo(m.identity().id(), m.width(), m.height(), m.mediaSvgs(), svgs, null, targetWidth, probId, 0)));
 			}
 			else {
-				futures.add(CompletableFuture.supplyAsync(() -> {
+				futures.add(async(() -> {
 					try {
 						String s3Key = S3KeyGenerator.getWebJpg(m.identity().id());
 						return storage.downloadBytes(s3Key);
@@ -942,8 +989,9 @@ public class PdfGenerator implements AutoCloseable {
 		int[] colCounts = new int[cols];
 		int imageIndex = 0;
 
+		long deadlineNanos = System.nanoTime() + TimeUnit.SECONDS.toNanos(FANOUT_TIMEOUT_SECONDS);
 		for (int i = 0; i < futures.size(); i++) {
-			byte[] data = futures.get(i).get();
+			byte[] data = awaitBytes(futures.get(i), deadlineNanos, "media " + toProcess.get(i).identity().id());
 			if (data != null) {
 				Media m = toProcess.get(i);
 				long uniqueProblems = (m.svgs() == null || probId != 0) ? 0 : m.svgs().stream().map(Svg::problemId).distinct().count();
@@ -976,7 +1024,7 @@ public class PdfGenerator implements AutoCloseable {
 		document.add(mainTable);
 	}
 
-	private void writeSectors(Setup setup, List<Sector> sectors) throws BadElementException, IOException, InterruptedException, ExecutionException {
+	private void writeSectors(Setup setup, List<Sector> sectors) throws BadElementException, IOException {
 		for (int i = 0; i < sectors.size(); i++) {
 			if (Thread.currentThread().isInterrupted()) {
 				// The container interrupts the worker when the async request times out or the client disconnects.

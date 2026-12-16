@@ -2,6 +2,10 @@ package com.buldreinfo.controller;
 
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
@@ -15,6 +19,7 @@ import org.springframework.web.bind.annotation.RestController;
 import com.buldreinfo.config.OpenApiConfig;
 import com.buldreinfo.dao.MediaRepository;
 import com.buldreinfo.dao.UserRepository;
+import com.buldreinfo.exception.InternalServerErrorException;
 import com.buldreinfo.exception.ValidationFailedException;
 import com.buldreinfo.infrastructure.RequestContext;
 import com.buldreinfo.model.Media;
@@ -32,6 +37,9 @@ import jakarta.servlet.http.HttpServletRequest;
 @RestController
 @RequestMapping("/profiles")
 public class ProfilesController {
+	/** Upper bound for the fan-out below: a request must fail instead of hanging forever when a query gets stuck. */
+	private static final long FANOUT_TIMEOUT_SECONDS = 30;
+
 	private final RequestContext requestContext;
 	private final MediaRepository mediaRepo;
 	private final UserRepository userRepo;
@@ -50,13 +58,36 @@ public class ProfilesController {
 		userRepo.ensureUserExists(reqUserId);
 		var setup = requestContext.getSetup(request);
 		// Resolved on the request thread: the security context and the request parameters are thread-bound, the three
-		// queries below run on the common pool.
+		// queries below run on own virtual threads. supplyAsync() without an executor runs on ForkJoinPool.commonPool(),
+		// whose few workers are shared with the pdf/image jobs: when they are stuck, join() parks the Tomcat thread
+		// forever. Meta, AreaService and SectorService fan out the same way.
 		var authUserId = requestContext.getAuthenticatedUserId();
 		var idLanguage = requestContext.getLanguageId(request);
-		var identityFuture = CompletableFuture.supplyAsync(() -> userRepo.getProfileIdentity(setup, reqUserId));
-		var kpisFuture = CompletableFuture.supplyAsync(() -> userRepo.getProfileKpis(reqUserId));
-		var disciplinesFuture = CompletableFuture.supplyAsync(() -> userRepo.getProfileDisciplines(authUserId, setup, reqUserId, idLanguage));
-		return ResponseEntity.ok(new Profile(identityFuture.join(), kpisFuture.join(), disciplinesFuture.join()));
+		var executor = Executors.newVirtualThreadPerTaskExecutor();
+		try {
+			var identityFuture = CompletableFuture.supplyAsync(() -> userRepo.getProfileIdentity(setup, reqUserId), executor);
+			var kpisFuture = CompletableFuture.supplyAsync(() -> userRepo.getProfileKpis(reqUserId), executor);
+			var disciplinesFuture = CompletableFuture.supplyAsync(() -> userRepo.getProfileDisciplines(authUserId, setup, reqUserId, idLanguage), executor);
+			awaitAll(CompletableFuture.allOf(identityFuture, kpisFuture, disciplinesFuture));
+			return ResponseEntity.ok(new Profile(identityFuture.join(), kpisFuture.join(), disciplinesFuture.join()));
+		} finally {
+			// Nothing is left running on the happy path; on a timeout this abandons the stuck tasks so the
+			// request thread is released instead of waiting for them.
+			executor.shutdownNow();
+		}
+	}
+
+	private static void awaitAll(CompletableFuture<?> fanout) {
+		try {
+			fanout.get(FANOUT_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+		} catch (TimeoutException e) {
+			throw new InternalServerErrorException("Loading profile timed out after " + FANOUT_TIMEOUT_SECONDS + "s", e);
+		} catch (InterruptedException e) {
+			Thread.currentThread().interrupt();
+			throw new InternalServerErrorException("Interrupted while loading profile", e);
+		} catch (ExecutionException e) {
+			throw new InternalServerErrorException("Failed to load profile", e.getCause() != null ? e.getCause() : e);
+		}
 	}
 
 	@Operation(summary = "Get profile ascents")

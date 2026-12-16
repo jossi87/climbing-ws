@@ -305,7 +305,10 @@ public class MediaController {
 		}
 		var authUserId = requestContext.getAuthenticatedUserId();
 		int newId = mediaService.addMediaVideoEmbed(authUserId, media, StorageType.MP4);
-		CompletableFuture.runAsync(() -> {
+		// An own virtual thread, not CompletableFuture.runAsync() without an executor: that runs on
+		// ForkJoinPool.commonPool(), and saveImage() in turn blocks in join() on the image pool, so a slow embed
+		// download would park one of the common pool's few workers.
+		Thread.ofVirtual().name("embed-thumbnail-" + newId).start(() -> {
 			try {
 				var thumb = imageService.readFromEmbedUrl(media.embedUrl());
 				try {
@@ -313,13 +316,12 @@ public class MediaController {
 				} finally {
 					thumb.flush();
 				}
-			} catch (IOException | InterruptedException e) {
-				throw new UncheckedIOException(new IOException("Failed to fetch embed thumbnail", e));
+			} catch (InterruptedException e) {
+				Thread.currentThread().interrupt();
+				logger.error("Async embed thumbnail failed for id=" + newId, e);
+			} catch (Exception e) {
+				logger.error("Async embed thumbnail failed for id=" + newId, e);
 			}
-		})
-		.exceptionally(ex -> {
-			logger.error("Async embed thumbnail failed for id=" + newId, ex);
-			return null;
 		});
 		return ResponseEntity.ok(mediaService.getMedia(authUserId, newId, requestContext.getLanguageId(request)));
 	}
