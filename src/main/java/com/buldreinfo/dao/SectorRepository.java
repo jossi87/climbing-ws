@@ -253,7 +253,7 @@ public class SectorRepository {
 				    FROM fa_aid a JOIN fa_aid_user au ON a.problem_id=au.problem_id JOIN user u ON au.user_id = u.id WHERE a.problem_id IN (SELECT id FROM filtered_problems) GROUP BY a.problem_id, a.aid_date
 				),
 				tick_agg AS (
-				    SELECT t.problem_id, COUNT(t.id) AS total_ticks, ROUND(AVG(NULLIF(t.stars, -1)), 1) AS avg_stars, MAX(CASE WHEN t.user_id = (SELECT auth_user_id FROM req) THEN 1 ELSE 0 END) AS user_ticked
+				    SELECT t.problem_id, COUNT(t.id) AS total_ticks, ROUND(AVG(NULLIF(t.stars, -1)), 2) AS avg_stars, MAX(CASE WHEN t.user_id = (SELECT auth_user_id FROM req) THEN 1 ELSE 0 END) AS user_ticked
 				    FROM tick t WHERE t.problem_id IN (SELECT id FROM filtered_problems) GROUP BY t.problem_id
 				),
 				media_agg AS (

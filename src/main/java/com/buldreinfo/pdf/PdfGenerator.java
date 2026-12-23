@@ -564,8 +564,11 @@ public class PdfGenerator implements AutoCloseable {
 	}
 
 	private void appendStarIcons(Phrase phrase, double stars) throws BadElementException, IOException {
+		// `stars` is a tick rating or an average over rated ticks (e.g. 2.67, or 0.09 when ten gave 0 and one gave 1),
+		// but the icons are full/half/empty: snap to the nearest half star so 0.09 stays empty instead of showing half a star.
+		double rounded = Math.round(stars * 2) / 2.0;
 		for (int i = 0; i < 3; i++) {
-			Image star = Image.getInstance(PdfGenerator.class.getResource(stars >= i + 1 ? "filled-star.png" : (stars >= i + 0.5 ? "star-half-empty.png" : "star.png")));
+			Image star = Image.getInstance(PdfGenerator.class.getResource(rounded >= i + 1 ? "filled-star.png" : (rounded >= i + 0.5 ? "star-half-empty.png" : "star.png")));
 			star.scaleAbsolute(IMAGE_STAR_SIZE, IMAGE_STAR_SIZE);
 			phrase.add(new Chunk(star, 0, 0));
 		}

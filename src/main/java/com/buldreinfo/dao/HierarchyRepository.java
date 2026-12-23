@@ -718,7 +718,7 @@ public class HierarchyRepository {
 				tick_agg AS (
 				    SELECT t.problem_id,
 				           COUNT(t.id) AS num_ticks,
-				           ROUND(ROUND(AVG(NULLIF(t.stars, -1)) * 2) / 2, 1) AS stars,
+				           ROUND(AVG(NULLIF(t.stars, -1)), 2) AS stars,
 				           MAX(CASE WHEN t.user_id = (SELECT auth_user_id FROM req) THEN 1 ELSE 0 END) AS user_ticked
 				    FROM tick t
 				    WHERE t.problem_id IN (SELECT pid FROM filtered_problems)

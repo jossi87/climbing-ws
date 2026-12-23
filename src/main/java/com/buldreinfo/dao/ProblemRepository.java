@@ -107,7 +107,7 @@ public class ProblemRepository {
 		        WITH req AS (SELECT ? AS auth_user_id, ? AS region_id, ? AS problem_id, ? AS language_id),
 		        stars_count AS (
 		            SELECT p_sub.id AS pid, COUNT(DISTINCT t_sub.id) AS num_ticks,
-		                   ROUND(ROUND(AVG(NULLIF(t_sub.stars, -1)) * 2) / 2, 1) AS stars
+		                   ROUND(AVG(NULLIF(t_sub.stars, -1)), 2) AS stars
 		            FROM req JOIN problem p_sub ON p_sub.id = req.problem_id
 		            LEFT JOIN tick t_sub ON p_sub.id = t_sub.problem_id
 		            GROUP BY p_sub.id
