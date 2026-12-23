@@ -405,17 +405,17 @@ public class HierarchyRepository {
 		var cleanSearch = search.replaceAll("[^\\p{L}0-9]", "");
 		var wildCardSearch = "%" + cleanSearch + "%";
 
-		var areas = new ArrayList<Search>();
+		var areas = new ArrayList<RankedSearch>();
 		var externalAreas = new ArrayList<Search>();
-		var sectors = new ArrayList<Search>();
-		var problems = new ArrayList<Search>();
+		var sectors = new ArrayList<RankedSearch>();
+		var problems = new ArrayList<RankedSearch>();
 		var users = new ArrayList<Search>();
 		var userIds = new ArrayList<Integer>();
 		var areaIdsVisible = new HashSet<Integer>();
 
 		var sqlStr = """
 				WITH req AS (
-				  SELECT ? auth_user_id, ? region_id, ? search_term
+				  SELECT ? auth_user_id, ? region_id, ? search_term, ? clean_term
 				),
 				ranked_area_media AS (
 				   SELECT ma.area_id, m.id media_id, UNIX_TIMESTAMP(m.updated_at) media_version_stamp, mma.focus_x media_focus_x, mma.focus_y media_focus_y, mma.primary_color_hex media_primary_color_hex,
@@ -442,7 +442,10 @@ public class HierarchyRepository {
 				(SELECT 'AREA' result_type, a.id, a.name title, NULL sub_title, r.name breadcrumb,
 				        ma.media_id, ma.media_version_stamp, ma.media_focus_x, ma.media_focus_y, ma.media_primary_color_hex,
 				        a.hits, NULL external_url,
-				        a.locked_admin, a.locked_superadmin
+				        a.locked_admin, a.locked_superadmin,
+				        CASE WHEN REGEXP_REPLACE(a.name, '[^[:alnum:]]', '') = req.clean_term THEN 0
+				             WHEN REGEXP_REPLACE(a.name, '[^[:alnum:]]', '') LIKE CONCAT(req.clean_term, '%') THEN 1
+				             ELSE 2 END match_rank
 				 FROM req
 				 JOIN region r ON r.id = req.region_id OR r.id IN (SELECT rt.region_id FROM region_type rt WHERE rt.type_id IN (SELECT type_id FROM region_type WHERE region_id = req.region_id))
 				 JOIN area a ON r.id=a.region_id
@@ -450,13 +453,16 @@ public class HierarchyRepository {
 				 LEFT JOIN ranked_area_media ma ON a.id=ma.area_id AND ma.rn=1
 				 WHERE REGEXP_REPLACE(a.name, '[^[:alnum:]]', '') LIKE req.search_term
 				   AND a.trash IS NULL AND ((a.locked_admin=0 AND a.locked_superadmin=0) OR (ur.superadmin_read=1) OR (ur.admin_read=1 AND a.locked_superadmin=0))
-				 GROUP BY a.id, r.name, ma.media_id, ma.media_version_stamp, ma.media_focus_x, ma.media_focus_y, ma.media_primary_color_hex, a.hits, a.locked_admin, a.locked_superadmin
-				 ORDER BY a.hits DESC, a.name LIMIT 8)
+				 GROUP BY a.id, r.name, ma.media_id, ma.media_version_stamp, ma.media_focus_x, ma.media_focus_y, ma.media_primary_color_hex, a.hits, a.locked_admin, a.locked_superadmin, req.clean_term
+				 ORDER BY match_rank, a.hits DESC, a.name LIMIT 8)
 				UNION ALL
 				(SELECT 'EXTERNAL' result_type, a_ext.id, a_ext.name title, NULL sub_title, r_ext.name breadcrumb,
 				        ma_ext.media_id, ma_ext.media_version_stamp, ma_ext.media_focus_x, ma_ext.media_focus_y, ma_ext.media_primary_color_hex,
 				        a_ext.hits, CONCAT(r_ext.url, '/area/', a_ext.id) external_url,
-				        a_ext.locked_admin, a_ext.locked_superadmin
+				        a_ext.locked_admin, a_ext.locked_superadmin,
+				        CASE WHEN REGEXP_REPLACE(a_ext.name, '[^[:alnum:]]', '') = req.clean_term THEN 0
+				             WHEN REGEXP_REPLACE(a_ext.name, '[^[:alnum:]]', '') LIKE CONCAT(req.clean_term, '%') THEN 1
+				             ELSE 2 END match_rank
 				 FROM req
 				 JOIN region_type rt ON rt.region_id=req.region_id
 				 JOIN region_type rt_ext ON rt_ext.type_id=rt_ext.type_id
@@ -466,13 +472,16 @@ public class HierarchyRepository {
 				 LEFT JOIN user_region ur_check ON r_ext.id=ur_check.region_id AND ur_check.user_id=req.auth_user_id
 				 WHERE ur_check.region_id IS NULL
 				   AND REGEXP_REPLACE(a_ext.name, '[^[:alnum:]]', '') LIKE req.search_term
-				 GROUP BY a_ext.id, r_ext.name, r_ext.url, ma_ext.media_id, ma_ext.media_version_stamp, ma_ext.media_focus_x, ma_ext.media_focus_y, ma_ext.media_primary_color_hex, a_ext.hits, a_ext.locked_admin, a_ext.locked_superadmin
-				 ORDER BY a_ext.hits DESC, a_ext.name LIMIT 3)
+				 GROUP BY a_ext.id, r_ext.name, r_ext.url, ma_ext.media_id, ma_ext.media_version_stamp, ma_ext.media_focus_x, ma_ext.media_focus_y, ma_ext.media_primary_color_hex, a_ext.hits, a_ext.locked_admin, a_ext.locked_superadmin, req.clean_term
+				 ORDER BY match_rank, a_ext.hits DESC, a_ext.name LIMIT 3)
 				UNION ALL
 				(SELECT 'SECTOR' result_type, s.id, s.name title, NULL sub_title, a.name breadcrumb,
 				        COALESCE(ms.media_id,ma.media_id) media_id, COALESCE(ms.media_version_stamp,ma.media_version_stamp) media_version_stamp, COALESCE(ms.media_focus_x,ma.media_focus_x) media_focus_x, COALESCE(ms.media_focus_y,ma.media_focus_y) media_focus_y, COALESCE(ms.media_primary_color_hex,ma.media_primary_color_hex) media_primary_color_hex,
 				        s.hits, NULL external_url,
-				        s.locked_admin, s.locked_superadmin
+				        s.locked_admin, s.locked_superadmin,
+				        CASE WHEN REGEXP_REPLACE(s.name, '[^[:alnum:]]', '') = req.clean_term THEN 0
+				             WHEN REGEXP_REPLACE(s.name, '[^[:alnum:]]', '') LIKE CONCAT(req.clean_term, '%') THEN 1
+				             ELSE 2 END match_rank
 				 FROM req
 				 JOIN region r ON r.id = req.region_id OR r.id IN (SELECT rt.region_id FROM region_type rt WHERE rt.type_id IN (SELECT type_id FROM region_type WHERE region_id = req.region_id))
 				 JOIN area a ON r.id=a.region_id
@@ -482,15 +491,18 @@ public class HierarchyRepository {
 				 LEFT JOIN ranked_area_media ma ON a.id=ma.area_id AND ma.rn=1
 				 WHERE REGEXP_REPLACE(s.name, '[^[:alnum:]]', '') LIKE req.search_term
 				   AND s.trash IS NULL AND ((s.locked_admin=0 AND s.locked_superadmin=0) OR (ur.superadmin_read=1) OR (ur.admin_read=1 AND s.locked_superadmin=0))
-				 GROUP BY s.id, a.name, s.hits, s.locked_admin, s.locked_superadmin,
+				 GROUP BY s.id, a.name, s.hits, s.locked_admin, s.locked_superadmin, req.clean_term,
 				                      ms.media_id, ms.media_version_stamp, ms.media_focus_x, ms.media_focus_y, ms.media_primary_color_hex,
 				                      ma.media_id, ma.media_version_stamp, ma.media_focus_x, ma.media_focus_y, ma.media_primary_color_hex
-				 ORDER BY s.hits DESC, a.name, s.name LIMIT 8)
+				 ORDER BY match_rank, s.hits DESC, a.name, s.name LIMIT 8)
 				UNION ALL
 				(SELECT 'PROBLEM' result_type, p.id, p.name title, g.grade sub_title, CONCAT(a.name, ' / ', s.name, CASE WHEN p.rock IS NOT NULL THEN CONCAT(' (', p.rock,')') ELSE '' END) breadcrumb,
 				        COALESCE(mp.media_id,ms.media_id,ma.media_id) media_id, COALESCE(mp.media_version_stamp,ms.media_version_stamp,ma.media_version_stamp) media_version_stamp, COALESCE(mp.media_focus_x,ms.media_focus_x,ma.media_focus_x) media_focus_x, COALESCE(mp.media_focus_y,ms.media_focus_y,ma.media_focus_y) media_focus_y, COALESCE(mp.media_primary_color_hex,ms.media_primary_color_hex,ma.media_primary_color_hex) media_primary_color_hex,
 				        p.hits, NULL external_url,
-				        p.locked_admin, p.locked_superadmin
+				        p.locked_admin, p.locked_superadmin,
+				        CASE WHEN REGEXP_REPLACE(p.name, '[^[:alnum:]]', '') = req.clean_term THEN 0
+				             WHEN REGEXP_REPLACE(p.name, '[^[:alnum:]]', '') LIKE CONCAT(req.clean_term, '%') THEN 1
+				             ELSE 2 END match_rank
 				 FROM req
 				 JOIN region r ON r.id = req.region_id OR r.id IN (SELECT rt.region_id FROM region_type rt WHERE rt.type_id IN (SELECT type_id FROM region_type WHERE region_id = req.region_id))
 				 JOIN area a ON r.id=a.region_id
@@ -503,16 +515,16 @@ public class HierarchyRepository {
 				 LEFT JOIN ranked_area_media ma ON a.id=ma.area_id AND ma.rn=1
 				 WHERE (REGEXP_REPLACE(p.name, '[^[:alnum:]]', '') LIKE req.search_term OR REGEXP_REPLACE(p.rock, '[^[:alnum:]]', '') LIKE req.search_term)
 				   AND p.trash IS NULL AND ((p.locked_admin=0 AND p.locked_superadmin=0) OR (ur.superadmin_read=1) OR (ur.admin_read=1 AND p.locked_superadmin=0))
-				 GROUP BY p.id, a.name, s.name, g.grade, p.hits, p.locked_admin, p.locked_superadmin,
+				 GROUP BY p.id, a.name, s.name, g.grade, p.hits, p.locked_admin, p.locked_superadmin, req.clean_term,
 				                      mp.media_id, mp.media_version_stamp, mp.media_focus_x, mp.media_focus_y, mp.media_primary_color_hex,
 				                      ms.media_id, ms.media_version_stamp, ms.media_focus_x, ms.media_focus_y, ms.media_primary_color_hex,
 				                      ma.media_id, ma.media_version_stamp, ma.media_focus_x, ma.media_focus_y, ma.media_primary_color_hex
-				 ORDER BY p.hits DESC, p.name LIMIT 8)
+				 ORDER BY match_rank, p.hits DESC, p.name LIMIT 8)
 				UNION ALL
 				(SELECT 'USER' result_type, u.id, TRIM(CONCAT(u.firstname, ' ', COALESCE(u.lastname,''))) title, NULL sub_title, NULL breadcrumb,
 				        m.id media_id, UNIX_TIMESTAMP(m.updated_at) media_version_stamp, mma.focus_x media_focus_x, mma.focus_y media_focus_y, mma.primary_color_hex media_primary_color_hex,
 				        0 hits, NULL external_url,
-				        0 locked_admin, 0 locked_superadmin
+				        0 locked_admin, 0 locked_superadmin, 2 match_rank
 				 FROM req
 				 JOIN user u ON REGEXP_REPLACE(CONCAT(u.firstname, COALESCE(u.lastname,'')), '[^[:alnum:]]', '') LIKE req.search_term
 				 LEFT JOIN media m ON u.media_id=m.id
@@ -525,7 +537,7 @@ public class HierarchyRepository {
 				""";
 
 		jdbcClient.sql(sqlStr)
-		.params(authUserId.orElse(0), setup.idRegion(), wildCardSearch)
+		.params(authUserId.orElse(0), setup.idRegion(), wildCardSearch, cleanSearch)
 		.query(rs -> {
 			var type = rs.getString("result_type");
 			int id = rs.getInt("id");
@@ -536,6 +548,7 @@ public class HierarchyRepository {
 			var pageViews = HitsFormatter.formatHits(hits);
 			var lockedAdmin = rs.getBoolean("locked_admin");
 			var lockedSuperadmin = rs.getBoolean("locked_superadmin");
+			int matchRank = rs.getInt("match_rank");
 
 			int mediaId = rs.getInt("media_id");
 			MediaIdentity mediaIdentity = null;
@@ -550,11 +563,11 @@ public class HierarchyRepository {
 			switch (type) {
 			case "AREA" -> {
 				areaIdsVisible.add(id);
-				areas.add(new Search(title, subTitle, breadcrumb, "/area/" + id, null, mediaIdentity, hits, pageViews, lockedAdmin, lockedSuperadmin, List.of()));
+				areas.add(new RankedSearch(new Search(title, subTitle, breadcrumb, "/area/" + id, null, mediaIdentity, hits, pageViews, lockedAdmin, lockedSuperadmin, List.of()), matchRank));
 			}
 			case "EXTERNAL" -> externalAreas.add(new Search(title, subTitle, breadcrumb, null, rs.getString("external_url"), null, hits, pageViews, lockedAdmin, lockedSuperadmin, List.of()));
-			case "SECTOR" -> sectors.add(new Search(title, subTitle, breadcrumb, "/sector/" + id, null, mediaIdentity, hits, pageViews, lockedAdmin, lockedSuperadmin, List.of()));
-			case "PROBLEM" -> problems.add(new Search(title, subTitle, breadcrumb, "/problem/" + id, null, mediaIdentity, hits, pageViews, lockedAdmin, lockedSuperadmin, List.of()));
+			case "SECTOR" -> sectors.add(new RankedSearch(new Search(title, subTitle, breadcrumb, "/sector/" + id, null, mediaIdentity, hits, pageViews, lockedAdmin, lockedSuperadmin, List.of()), matchRank));
+			case "PROBLEM" -> problems.add(new RankedSearch(new Search(title, subTitle, breadcrumb, "/problem/" + id, null, mediaIdentity, hits, pageViews, lockedAdmin, lockedSuperadmin, List.of()), matchRank));
 			case "USER" -> {
 				userIds.add(id);
 				users.add(new Search(title, null, null, "/user/" + id, null, mediaIdentity, hits, pageViews, lockedAdmin, lockedSuperadmin, List.of()));
@@ -594,11 +607,18 @@ public class HierarchyRepository {
 					}
 				}).toList();
 
+		var rankedMatches = new ArrayList<RankedSearch>();
+		rankedMatches.addAll(areas);
+		rankedMatches.addAll(sectors);
+		rankedMatches.addAll(problems);
+		rankedMatches.sort((r1, r2) -> {
+			int rankCompare = Integer.compare(r1.matchRank(), r2.matchRank());
+			return rankCompare != 0 ? rankCompare : Long.compare(r2.search().hits(), r1.search().hits());
+		});
 		var res = new ArrayList<Search>();
-		res.addAll(areas);
-		res.addAll(sectors);
-		res.addAll(problems);
-		res.sort((r1, r2) -> Long.compare(r2.hits(), r1.hits()));
+		for (var match : rankedMatches) {
+			res.add(match.search());
+		}
 		res.addAll(users);
 		res.addAll(filteredExternal);
 		return res;
@@ -1002,4 +1022,12 @@ public class HierarchyRepository {
 		});
 		return new Top(topByPercentage.values(), uniqueUserIds.size());
 	}
+
+	/**
+	 * Search hit with the relevance of its name match: 0 = the name equals the query, 1 = it starts with the
+	 * query, 2 = it only contains the query. The query ranks hits by this before popularity, so an exact match
+	 * such as "Einen" is not buried under names that merely contain "einen". Not part of {@link Search} since
+	 * the client never sees the rank.
+	 */
+	private record RankedSearch(Search search, int matchRank) {}
 }
